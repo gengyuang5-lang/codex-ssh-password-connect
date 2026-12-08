@@ -79,6 +79,9 @@ switch ($Mode) {
         } else {
             $dialog.Title = "Choose a private key stored on this PC for $UserName@$HostName`:$Port"
         }
+        if (-not [string]::IsNullOrWhiteSpace($PromptMessage)) {
+            $dialog.Title += " ($PromptMessage)"
+        }
         $dialog.Filter = 'SSH private key files|id_*;*.pem;*.key;*.ppk|All files (*.*)|*.*'
         $dialog.CheckFileExists = $true
         $dialog.Multiselect = $false

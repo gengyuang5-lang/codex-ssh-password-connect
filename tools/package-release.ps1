@@ -21,7 +21,7 @@ if ([Version]$nodeVersionText -lt [Version]'22.5.0') {
     throw 'Node.js 22.5 or newer is required.'
 }
 
-foreach ($script in @('server\index.js', 'server\chat-titles.js', 'server\backfill-chat-labels.js')) {
+foreach ($script in @('server\index.js', 'server\chat-titles.js', 'server\backfill-chat-labels.js', 'bridge\ssh-approval-bridge.cjs')) {
     & $node --check (Join-Path $sourceRoot $script)
     if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax check failed: $script" }
 }

@@ -90,6 +90,8 @@ const privateKeyPreferencePath = path.join(dataDir, 'private-key-default.json');
 const statusDir = path.join(dataDir, 'status');
 const statusPath = path.join(statusDir, `mcp-${process.pid}.json`);
 const processStartedAt = Date.now();
+const externalClientName = process.env.SSH_MCP_CLIENT_NAME?.trim();
+const monitorClientName = externalClientName ? sanitizeChatLabel(externalClientName) : 'Codex';
 
 function publishStatus(processState = 'running') {
   try {
@@ -97,6 +99,7 @@ function publishStatus(processState = 'running') {
     const snapshot = {
       processId: process.pid,
       processLabel: processLabel(),
+      clientName: monitorClientName,
       processState,
       processStartedAt,
       updatedAt: Date.now(),
@@ -168,17 +171,21 @@ function saveDefaultPrivateKeyPath(keyPath) {
   fs.renameSync(tempPath, privateKeyPreferencePath);
 }
 
-async function chooseAndSaveDefaultPrivateKey(host = '', username = '', port = 22) {
+class PrivateKeyUnavailableError extends Error {}
+
+async function chooseAndSaveDefaultPrivateKey(host = '', username = '', port = 22, offerPassword = false) {
   const selection = await runPowerShell('ChoosePrivateKey', [
     '-HostName', host,
     '-Port', String(port),
     '-UserName', username,
+    ...(offerPassword ? ['-PromptMessage', 'Cancel to use your SSH password'] : []),
   ], undefined, 900_000);
-  if (selection.cancelled) throw new Error('Private-key selection cancelled.');
-  if (!selection.path || typeof selection.path !== 'string') throw new Error('No local private-key file was selected.');
+  if (selection.cancelled || !selection.path || typeof selection.path !== 'string') {
+    throw new PrivateKeyUnavailableError('No local private-key file was selected.');
+  }
   const keyPath = path.resolve(selection.path);
   if (!isUsablePrivateKeyFile(keyPath)) {
-    throw new Error('The selected local private-key file must be a non-empty file smaller than 1 MiB.');
+    throw new PrivateKeyUnavailableError('The selected local private-key file must be a non-empty file of at most 1 MiB.');
   }
   saveDefaultPrivateKeyPath(keyPath);
   return keyPath;
@@ -251,14 +258,12 @@ async function connectWithAuth(host, enteredUsername, port, auth) {
   const knownHostId = `${host.toLowerCase()}:${port}`;
   let verificationError = null;
   let connected = false;
+  let timeout;
 
   try {
     await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('SSH connection timed out.')), 180_000);
-      const fail = (error) => {
-        clearTimeout(timeout);
-        reject(verificationError || error);
-      };
+      timeout = setTimeout(() => reject(new Error('SSH connection timed out.')), 180_000);
+      const fail = (error) => reject(verificationError || error);
 
       client.once('ready', () => {
         connected = true;
@@ -267,7 +272,6 @@ async function connectWithAuth(host, enteredUsername, port, auth) {
           client.config.privateKey = undefined;
           client.config.passphrase = undefined;
         }
-        clearTimeout(timeout);
         resolve();
       });
       client.once('error', fail);
@@ -328,6 +332,7 @@ async function connectWithAuth(host, enteredUsername, port, auth) {
     client.end();
     throw error;
   } finally {
+    clearTimeout(timeout);
     if (client.config) {
       client.config.password = undefined;
       client.config.privateKey = undefined;
@@ -336,9 +341,8 @@ async function connectWithAuth(host, enteredUsername, port, auth) {
   }
 }
 
-async function connectWithPassword(host, username, port) {
+async function connectWithPassword(host, username, port, promptMessage = '') {
   let attempt = 1;
-  let promptMessage = '';
   const maxPasswordAttempts = 5;
 
   while (attempt <= maxPasswordAttempts) {
@@ -385,36 +389,42 @@ async function connectWithPassword(host, username, port) {
   throw new Error('SSH connection could not be established. Call ssh_connect to try again.');
 }
 
-function isPrivateKeyPassphraseFailure(error) {
-  return /encrypted.*private|passphrase.*(required|given|bad)|bad passphrase|integrity check failed/i.test(error?.message || '');
+function isPrivateKeyParseFailure(error) {
+  return /^(Cannot parse privateKey:|privateKey value does not contain a \(valid\) private key)/u.test(error?.message || '');
 }
 
-async function connectWithPrivateKey(host, username, port) {
-  const keyPath = readDefaultPrivateKeyPath() || await chooseAndSaveDefaultPrivateKey(host, username, port);
+async function connectWithPrivateKey(host, username, port, offerPassword) {
+  const keyPath = readDefaultPrivateKeyPath() || await chooseAndSaveDefaultPrivateKey(host, username, port, offerPassword);
 
-  const keyStats = fs.statSync(keyPath);
-  if (!keyStats.isFile() || keyStats.size < 1 || keyStats.size > 1024 * 1024) {
-    throw new Error('The selected local private-key file must be a non-empty file smaller than 1 MiB.');
+  if (!isUsablePrivateKeyFile(keyPath)) {
+    throw new PrivateKeyUnavailableError('The selected local private-key file must be a non-empty file of at most 1 MiB.');
   }
-
-  const privateKey = fs.readFileSync(keyPath);
+  let privateKey;
+  try {
+    privateKey = fs.readFileSync(keyPath);
+  } catch (error) {
+    throw new PrivateKeyUnavailableError('The local private-key file could not be read.', { cause: error });
+  }
   const keyFingerprint = crypto.createHash('sha256').update(privateKey).digest('hex');
   let passphrase;
   try {
-    for (let attempt = 1; attempt <= 5; attempt += 1) {
+    for (let attempt = 0; attempt <= 5; attempt += 1) {
       try {
         return await connectWithAuth(host, username, port, {
           authMethod: 'privateKey', privateKey, passphrase, keyFingerprint, keyPath,
         });
       } catch (error) {
-        if (!isPrivateKeyPassphraseFailure(error)) throw error;
-        if (attempt === 5) throw new Error('The private-key passphrase was rejected five times.');
+        if (!isPrivateKeyParseFailure(error)) throw error;
+        if (!/encrypted.*private|passphrase.*(required|given|bad)|bad passphrase/i.test(error.message)) {
+          throw new PrivateKeyUnavailableError('The selected file does not contain a usable SSH private key.', { cause: error });
+        }
+        if (attempt === 5) throw new PrivateKeyUnavailableError('The private-key passphrase was rejected five times.');
         const result = await runPowerShell('KeyPassphrase', [
           '-HostName', host,
           '-Port', String(port),
           '-UserName', username,
-          '-Attempt', String(attempt),
-          '-PromptMessage', attempt === 1 ? 'This local private key is encrypted.' : 'That passphrase was not accepted. Try again.',
+          '-Attempt', String(attempt + 1),
+          '-PromptMessage', attempt === 0 ? 'This local private key is encrypted.' : 'That passphrase was not accepted. Try again.',
         ], undefined, 900_000);
         if (result.cancelled) throw new Error('Private-key authentication cancelled while entering the passphrase.');
         passphrase = typeof result.passphrase === 'string' ? result.passphrase : '';
@@ -517,6 +527,10 @@ function getSession(connectionId) {
 }
 
 function findReusableSession(host, username, port, authMethod, threadId, keyPath) {
+  if (authMethod === 'auto') {
+    return findReusableSession(host, username, port, 'privateKey', threadId, keyPath)
+      || findReusableSession(host, username, port, 'password', threadId, null);
+  }
   for (const [connectionId, session] of sessions) {
     const sameThread = !threadId || !session.threadId || session.threadId === threadId;
     if (session.host.toLowerCase() === host.toLowerCase()
@@ -537,24 +551,38 @@ function connectionAttemptKey(host, username, port, authMethod, threadId, keyPat
 
 async function establishSshSession({ host, username, port, authMethod, chatLabel, chatLabelSource, threadId }) {
   const pendingId = crypto.randomUUID();
-  pendingConnections.set(pendingId, {
+  const pending = {
     pendingId,
     chatLabel,
     chatLabelSource,
-    authMethod,
+    authMethod: authMethod === 'auto' ? 'privateKey' : authMethod,
     host,
     username,
     port,
     state: 'Waiting for SSH authentication',
     startedAt: Date.now(),
-  });
+  };
+  pendingConnections.set(pendingId, pending);
   publishStatus();
+  launchStatusMonitor();
 
   let connected;
   try {
-    connected = authMethod === 'privateKey'
-      ? await connectWithPrivateKey(host, username, port)
-      : await connectWithPassword(host, username, port);
+    if (authMethod === 'password') {
+      connected = await connectWithPassword(host, username, port);
+    } else {
+      try {
+        connected = await connectWithPrivateKey(host, username, port, authMethod === 'auto');
+      } catch (error) {
+        // SSH2 marks authentication failures separately from host verification and transport errors.
+        if (authMethod !== 'auto' || !(error instanceof PrivateKeyUnavailableError || error.level === 'client-authentication')) {
+          throw error;
+        }
+        pending.authMethod = 'password';
+        publishStatus();
+        connected = await connectWithPassword(host, username, port, 'Private-key sign-in was unavailable or rejected. Continue with your SSH password.');
+      }
+    }
   } finally {
     pendingConnections.delete(pendingId);
     publishStatus();
@@ -589,7 +617,6 @@ async function establishSshSession({ host, username, port, authMethod, chatLabel
     publishStatus();
   });
   publishStatus();
-  launchStatusMonitor();
   if (chatLabelSource === 'history pending') scheduleLegacyTitleBackfill(connectionId);
 
   return {
@@ -793,17 +820,18 @@ async function hashAndValidateUtf8(sftp, remotePath) {
 const server = new McpServer({
   name: 'codex-ssh-password',
   version: '1.6.5',
-  instructions: 'Runs locally on Windows. For key auth, use the saved local key; call ssh_set_default_private_key only on explicit key changes. Never request credentials in chat. Confirm the host fingerprint. Reads default to small outputs; use offsets or raise limits only when needed. Remote commands and writes require Codex approval. Reuse matching chat sessions; forceNew is for intentional separate sessions.',
+}, {
+  instructions: 'Runs locally on Windows. By default ssh_connect tries the local private key first, then uses a password if the key is unavailable or SSH authentication fails. Set authMethod explicitly only when the user requests a specific method. Call ssh_set_default_private_key only on explicit key changes. Enter credentials in the Windows dialogs. Confirm the host fingerprint. Reads default to small outputs; use offsets or raise limits only when needed. Remote commands and writes require Codex approval. Reuse matching chat sessions; forceNew is for intentional separate sessions.',
 });
 
 server.registerTool('ssh_connect', {
   title: 'Connect to an SSH server',
-  description: 'Connect by local password or saved private key. Verify the first-use host fingerprint. Matching calls in one chat reuse the session; use forceNew only for a separate session.',
+  description: 'Connect with a local private key first and fall back to a password if needed. Verify the first-use host fingerprint. Matching calls in one chat reuse the session; use forceNew only for a separate session.',
   inputSchema: {
     host: z.string().min(1).max(253).describe('Server hostname or IP.'),
     username: z.string().min(1).max(256).describe('SSH account.'),
     port: z.number().int().min(1).max(65535).default(22).describe('SSH port.'),
-    authMethod: z.enum(['password', 'privateKey']).default('password').describe('Password prompt or saved local private key; server needs its matching public key.'),
+    authMethod: z.enum(['auto', 'privateKey', 'password']).default('auto').describe('Auto tries the local private key first, then prompts for a password if the key is unavailable or refused. Choose privateKey or password for that method only.'),
     forceNew: z.boolean().default(false).describe('Open a separate session instead of reusing one.'),
     chatLabel: z.string().max(128).optional().describe('Optional concise chat title for the monitor.'),
   },
@@ -813,15 +841,18 @@ server.registerTool('ssh_connect', {
   const requestedUsername = username.trim();
   if (!requestedUsername || /[\r\n]/.test(requestedUsername)) throw new Error('username must not be empty or contain line breaks.');
   const threadId = threadIdFromRequest(extra);
-  const codexTitle = resolveCodexThreadTitle(threadId);
-  const chatLabel = sanitizeChatLabel(codexTitle || rawChatLabel);
-  const chatLabelSource = codexTitle ? 'Codex thread metadata' : rawChatLabel ? 'chatLabel argument' : 'history pending';
+  const codexTitle = externalClientName ? null : resolveCodexThreadTitle(threadId);
+  const chatLabel = sanitizeChatLabel(codexTitle || rawChatLabel || externalClientName);
+  const chatLabelSource = codexTitle ? 'Codex thread metadata'
+    : rawChatLabel ? 'chatLabel argument'
+      : externalClientName ? 'client name' : 'history pending';
   const forceSeparateConnection = forceNew;
-  const defaultKeyPath = authMethod === 'privateKey' ? readDefaultPrivateKeyPath() : null;
+  const defaultKeyPath = authMethod === 'password' ? null : readDefaultPrivateKeyPath();
 
   if (!forceSeparateConnection) {
     const reusable = findReusableSession(host, requestedUsername, port, authMethod, threadId, defaultKeyPath);
     if (reusable) {
+      const actualAuthMethod = reusable.session.authMethod;
       if (codexTitle || rawChatLabel) {
         reusable.session.chatLabel = chatLabel;
         reusable.session.chatLabelSource = chatLabelSource;
@@ -829,9 +860,10 @@ server.registerTool('ssh_connect', {
       reusable.session.lastAction = 'Reused existing SSH connection';
       reusable.session.lastActivityAt = Date.now();
       publishStatus();
+      launchStatusMonitor();
       return {
-        content: [{ type: 'text', text: `Reused existing ${authMethod} connection to ${requestedUsername}@${host}:${port} (${reusable.session.chatLabel}). Connection ID: ${reusable.connectionId}` }],
-        structuredContent: { connectionId: reusable.connectionId, host, username: requestedUsername, port, authMethod, chatLabel: reusable.session.chatLabel, reused: true },
+        content: [{ type: 'text', text: `Reused existing ${actualAuthMethod} connection to ${requestedUsername}@${host}:${port} (${reusable.session.chatLabel}). Connection ID: ${reusable.connectionId}` }],
+        structuredContent: { connectionId: reusable.connectionId, host, username: requestedUsername, port, authMethod: actualAuthMethod, chatLabel: reusable.session.chatLabel, reused: true },
       };
     }
   }

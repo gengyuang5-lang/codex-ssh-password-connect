@@ -2,7 +2,7 @@
 
 [English README](README.md) · [产品演示视频](docs/demo.mp4) · [安全说明](SECURITY.md)
 
-一个运行在本机的 Codex MCP 插件，通过 SSH 密码或本机私钥认证访问服务器项目。Codex 和插件都在本机运行，通过 SSH/SFTP 按需读写远程文件；默认不把整个仓库复制到本机，服务器不安装 Codex 或 VS Code Server。密码和私钥口令由本机窗口收集，不会成为 Codex 工具参数、对话内容或配置项。
+一个面向 Codex 和本机 MCP 客户端的 Windows SSH 插件。默认先尝试本机私钥，需要时再弹出密码窗口。通过 SSH/SFTP 按需读写远程文件和运行命令，项目文件留在服务器。密码和私钥口令在本机窗口输入。
 
 ## 安全行为
 
@@ -11,7 +11,7 @@
 
 - 首次连接时显示服务器 SSH 主机指纹，必须由用户确认后才会保存到 `%APPDATA%\CodexSSH\known-hosts.json`。
 - 已信任主机的指纹变化时会拒绝连接。若管理员确认是合法的主机密钥轮换，先手动删除对应条目，再重新连接并核对新指纹。
-- 远程命令和写文件都标记为有副作用的 MCP 工具，由 Codex 的工具批准提示统一确认；插件不再额外弹 Windows 操作确认框。
+- Codex 原生插件的远程命令和文件编辑使用 Codex 的工具审批。其他客户端通过下文的本地 MCP 入口接入。
 - 可通过 SFTP 浏览目录、分段读取大文本、流式修改大文本和分块上传大文本；不会把整个项目复制到本机。旧的单次读取/写入工具仍限制为 256 KiB，便于处理小文件。
 - 大文件编辑通过服务器同目录临时文件完成；只有补丁匹配数、目标文件状态和 UTF-8/SHA-256 校验通过后才会替换原文件。所有远程写操作由 Codex 的工具批准提示控制。
 - SSH 状态监控器自动读取 Codex 当前线程 ID，并从本机 Codex 标题库显示聊天标题；安装时还会根据本机 SSH 工具历史回填旧连接标题。标题只保存在本机，不会发送到服务器。
@@ -21,22 +21,30 @@
 
 需要 Windows、Node.js 22.5 或更新版本（内置 SQLite 用于读取聊天标题），以及 Codex 桌面版/本地 Codex 客户端。
 
+下方下载链接对应已打包的版本。使用本文描述的未发布更新时，从源码目录安装。
+
 1. 下载[CodexSSHPasswordConnect-1.6.5-win-x64.zip](https://github.com/gengyuang5-lang/codex-ssh-password-connect/releases/download/v1.6.5/CodexSSHPasswordConnect-1.6.5-win-x64.zip)，解压到一个长期保留的本机目录；不要从临时下载目录运行。
 2. 双击 `install.cmd`，或在 PowerShell 中运行 `install.ps1`。脚本会更新本机插件、回填旧连接标题、启用插件，并移除旧的重复 MCP 入口，避免一个聊天同时加载两套 SSH 工具。
 3. 完全退出并重新打开 Codex 和 VS Code，使新版本加载。已经运行的旧 MCP 进程会继续使用旧代码，退出应用后才会结束。
-4. SSH 成功连接后会自动启动或唤醒唯一的 `CodexSSHMonitor.exe` 窗口；也可手动打开它查看 MCP 进程、待连接状态和 SSH 连接状态。监控窗口不保存或显示密码。
+4. 开始 SSH 登录时会启动或唤醒同一个 `CodexSSHMonitor.exe` 窗口。也可以手动打开，查看客户端来源、登录状态和已连接的会话。
 
 
 如果你从源码重新打包且缺少 `node_modules`，先在插件目录运行 `npm ci --omit=dev`。如果 Codex 命令行不在 `PATH` 中，可打开 `install.ps1`，将 `$CodexCommand` 改为 `codex.exe` 的完整路径后再运行。脚本只写入本地 Codex 插件市场和插件配置，不接触 SSH 密码。
 
 ## 使用
 
-告诉 Codex 服务器地址、SSH 用户名和端口。默认使用密码登录；需要私钥时，告诉 Codex 使用本机私钥。首次选择后，插件会记住私钥文件路径；后续私钥连接会直接使用它，不再弹文件选择框。服务器必须已配置对应公钥：
+告诉 agent 服务器地址、SSH 用户名和端口。新连接默认先试本机私钥，私钥不可用或认证被拒绝时再弹出服务器密码窗口。首次可在 Windows 窗口选择私钥，也可以关闭选钥窗口改用密码。插件会记住选中的私钥路径。主机指纹校验失败或连接超时会停止连接。也可明确指定只用私钥或只用密码。
 
 1. 密码模式：在 Windows 凭据窗口输入 SSH 密码。私钥模式：首次在本机选择私钥文件；若私钥加密，再在本机输入密钥口令。以后插件会自动使用记住的本机私钥路径。只有明确要更换密钥时，才调用独立的 `ssh_set_default_private_key` 工具重新选择。不要把密码、私钥或口令粘贴到聊天中。
 2. 首次连接时核对管理员提供的主机指纹并确认。
 3. Codex 可以通过 SFTP 工具浏览、读取和编辑远程项目文件，也可以运行服务器命令；命令和写文件统一由 Codex 的 MCP 工具批准提示确认。
 4. 完成后 Codex 调用 `ssh_disconnect`。
+
+## 接入其他 MCP 客户端
+
+在 Windows 上使用项目源码。安装 Node.js 22.5 或更新版本，在项目目录运行 `npm ci --omit=dev`，需要监测窗口时再运行 `.\monitor\build-monitor.ps1`。在客户端的 MCP 设置中添加本地 stdio 服务，参考[英文说明中的 JSON 配置](README.md#other-mcp-clients)。填写 Node、桥接脚本和 SSH 服务脚本的绝对路径，并把最后一个参数改为监测窗口里要显示的客户端名。
+
+通过通用入口调用 `ssh_run` 时，SSH 登录成功即可运行该账号有权执行的命令，包括能修改文件的命令。独立的 SFTP 写入、补丁和上传工具会弹出 Windows 审批。客户端也可以应用自己的工具权限设置。
 
 ## 大文件处理
 
@@ -55,7 +63,7 @@
 
 ## 实时连接监控
 
-SSH MCP 成功连接后会自动启动或唤醒 `CodexSSHMonitor.exe`。插件优先从 Codex MCP 请求元数据读取当前聊天标题；若客户端未传线程信息，会在连接记录写入本机历史后自动重试匹配。安装时也会回填已有 SSH 工具历史标题。其他 MCP 客户端没有 Codex 标题时可传 `chatLabel`。监控窗口显示聊天标题、活动主机、用户名、端口、连接状态、连接时间和最近操作，每 2 秒刷新。PowerShell 等程序自己运行的 `ssh.exe` 不会触发此窗口。
+开始 SSH 登录时会启动或唤醒 `CodexSSHMonitor.exe`。同一个窗口每 2 秒刷新一次，显示客户端、会话标题、服务器、认证方式和连接状态。Codex 从本机线程信息和历史中解析标题。其他客户端可以传 `chatLabel`。
 
 ## 文件说明
 
@@ -64,6 +72,7 @@ SSH MCP 成功连接后会自动启动或唤醒 `CodexSSHMonitor.exe`。插件�
 - `server/windows-prompts.ps1`：Windows 原生密码和首次主机指纹确认对话框。
 - `CodexSSHMonitor.exe`：实时连接状态窗口。
 - `monitor/CodexSSHMonitor.cs`、`monitor/build-monitor.ps1`：监控程序源码和构建脚本。
+- `bridge/ssh-approval-bridge.cjs`、`bridge/confirm-ssh-operation.ps1`：通用 MCP 入口和 Windows 审批窗口。
 - `skills/ssh-remote/SKILL.md`：Codex 使用规则。
 - `install.ps1`：注册本地 MCP 服务和个人插件市场。
 - `DESIGN.md`：本机 Codex、SSH/SFTP 和 WinSCP 式同步的分阶段设计。

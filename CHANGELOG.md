@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Try the saved or selected private key first. Fall back to a password when the key is unavailable or refused and stop on host verification or transport failures.
+- Add a Windows stdio bridge for other MCP clients. Authenticated shell commands run directly, and direct SFTP changes use a Windows approval dialog with a countdown.
+- Show the source client, pending authentication, and active sessions in one Agent SSH monitor.
+
 ## 1.6.5
 
 - Reduce default SSH tool output sizes: file reads/ranges to 8 KiB, command streams to 8 KiB, and directory listings to 50 entries.

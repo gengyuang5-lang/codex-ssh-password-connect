@@ -2,7 +2,7 @@
 
 ## Credential handling
 
-- SSH passwords are entered in a local Windows credential dialog. Optional key authentication reads a private key selected on this PC. Passwords, key contents, and passphrases are not put in tool arguments, Codex conversations, configuration files, or status snapshots.
+- Automatic authentication tries the local private key first. Windows prompts for the SSH password if the key is unavailable or authentication is rejected. A host-verification or transport failure stops the connection. Passwords, key contents, and passphrases stay out of tool arguments, conversations, configuration files, and status snapshots.
 - The password is held in the local MCP process memory for SSH authentication and is cleared from the JavaScript connection configuration after authentication.
 - The plugin does not copy SSH private keys to the server and does not save passwords or key passphrases to Windows Credential Manager. The server should contain only the matching public key in `authorized_keys`; if a private key was copied there, remove it and rotate that key.
 - For private-key authentication, the selected local key is read into MCP process memory. Encrypted-key passphrases are entered in a local masked dialog and are not saved.
@@ -13,7 +13,7 @@
 
 The plugin runs on Windows. It writes connection metadata under `%APPDATA%\CodexSSH`:
 
-- `status\mcp-<pid>.json` contains host, SSH username, port, connection times, recent operation labels, and the Codex chat title shown in the monitor. It contains no password or project file contents.
+- `status\mcp-<pid>.json` contains the client name, host, SSH username, port, connection times, recent operation labels, and an available chat title. Passwords and project file contents stay out of the snapshots.
 - `chat-labels.json` maps locally hashed connection identifiers to titles backfilled from local Codex SSH tool history. It contains titles only; it is not uploaded to the server.
 - `known-hosts.json` contains pinned SSH host fingerprints.
 
@@ -24,7 +24,7 @@ The title resolver reads the Codex local `state_*.sqlite` title table using MCP 
 ## Remote operations
 
 - The remote SSH account can run commands and access files with its own permissions. Use a least-privilege account; root access increases the impact of mistakes.
-- `ssh_run`, file writes, patches, and upload operations are marked consequential and configured for Codex approval prompts.
+- The native Codex plugin uses Codex approvals for `ssh_run`, file writes, patches, and uploads. The standalone bridge accepts `ssh_run` on authenticated connections without an additional Windows approval. Commands can perform any action permitted by the SSH account, including writes. The bridge prompts for direct SFTP writes, patches, and uploads.
 - Repeated connect calls in the same MCP chat reuse a matching active SSH session. Use `forceNew` only when a separate session is intentionally needed.
 - Large text patches and uploads use hidden temporary files in the destination directory, then atomically replace the target when validation succeeds. Interrupted transfers may leave a temporary file that should be removed from the server.
 - The 256 KiB limit applies to one-call read/write tools. Range reads, streamed patches, and chunk uploads support large UTF-8 text. They are not a binary file-transfer or full WinSCP synchronization implementation.
